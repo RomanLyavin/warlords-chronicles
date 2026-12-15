@@ -109,6 +109,19 @@
       UI.hover = null;
       UI.el.tooltip.classList.add('hidden');
     });
+    // Drag-to-pan the map
+    UI.el.map.addEventListener('mousedown', UI.onCanvasPanStart);
+    UI.el.map.addEventListener('mousemove', UI.onCanvasPanMove);
+    document.addEventListener('mouseup', UI.onCanvasPanEnd);
+    UI.el.map.addEventListener('mouseleave', UI.onCanvasPanEnd);
+    UI.el.map.addEventListener('wheel', function (e) {
+      if (!UI.state) return;
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.12 : 0.89;
+      Render.setZoom(Render.zoom * factor, e.clientX, e.clientY);
+      UI.hover = Render.tileFromEvent(UI.state, e);
+      UI.refresh();
+    }, { passive: false });
 
     UI.el.contextBody.addEventListener('click', UI.onContextClick);
 
@@ -117,11 +130,14 @@
       if (e.key === 'Escape') {
         if (UI.el.modalRoot.children.length) { UI.closeModal(); return; }
         UI.deselect();
+      } else if ((e.ctrlKey || e.metaKey) && (e.key === 'z' || e.key === 'Z' || e.code === 'KeyZ')) {
+        e.preventDefault();
+        UI.undoMove();
       } else if (e.code === 'Space') {
         if (UI.el.modalRoot.children.length) return;
         e.preventDefault();
         UI.endTurn();
-      } else if (e.key === 'n' || e.key === 'N' || e.key === 'т' || e.key === 'Т') {
+      } else if (e.key === 'n' || e.key === 'N' || e.code === 'KeyN') {
         UI.nextArmy();
       }
     });
@@ -316,12 +332,41 @@
 
   UI.refresh = function () {
     if (!UI.state) return;
+    if (Render && Render.applyTransform) Render.applyTransform();
     UI.updateTopbar();
     UI.renderObjectives();
+    UI.renderMyCities();
     UI.renderContext();
     Render.drawMinimap(UI.el.minimap, UI.state);
     UI.renderLog();
     UI.paintIcons(UI.el.contextBody);
+  };
+
+  UI.renderMyCities = function () {
+    const state = UI.state;
+    const body = document.getElementById('cities-body');
+    const count = document.getElementById('cities-count');
+    if (!body || !state) return;
+    const cities = state.cities.filter(function (c) { return c.owner === state.playerFaction; });
+    if (count) count.textContent = String(cities.length);
+    if (!cities.length) { body.innerHTML = '<div class="hint">Городов нет.</div>'; return; }
+    let html = '';
+    cities.forEach(function (c) {
+      const q = c.queue && c.queue.length ? Game.unitName(state, c.owner, c.queue[0]) : 'очередь пуста';
+      const pct = (c.queue && c.queue.length) ? Math.min(100, Math.round((c.prodAcc || 0) / Game.unitCost(state, c.owner, c.queue[0]) * 100)) : 0;
+      html += '<button class="city-row" data-city-id="' + c.id + '">';
+      html += '<div class="city-row-top"><span class="city-row-name">' + U.escapeHtml(c.name) + '</span><span class="city-row-meta">' + c.x + ',' + c.y + '</span></div>';
+      html += '<div class="city-row-sub">' + U.escapeHtml(q) + (pct ? ' · ' + pct + '%' : '') + '</div>';
+      html += '</button>';
+    });
+    body.innerHTML = html;
+    body.querySelectorAll('[data-city-id]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        const id = parseInt(btn.getAttribute('data-city-id'), 10);
+        const city = state.cities.filter(function (c) { return c.id === id; })[0];
+        if (city) UI.selectCity(city);
+      });
+    });
   };
 
   UI.renderObjectives = function () {
@@ -414,7 +459,8 @@
       }
       html += '<div style="margin-top:8px">' + UI.armyUnitsHtml(army) + '</div>';
       html += '<div class="army-actions"><button class="btn btn-sm" data-action="next-army">Следующий отряд</button>' +
-        '<button class="btn btn-sm" data-action="deselect">Отмена</button></div>';
+        '<button class="btn btn-sm" data-action="deselect">Отмена</button>' +
+        (UI.undo ? '<button class="btn btn-sm" data-action="undo-move">Отменить ход</button>' : '') + '</div>';
       if (army.mp > 0 && UI.reachable) {
         html += '<div class="hint" style="margin-top:8px">Подсвечены доступные клетки. Красным — враг, которого можно атаковать.</div>';
       }
@@ -452,9 +498,20 @@
         }
         html += '<div class="recruit-grid">';
         ['militia', 'spearmen', 'archers', 'cavalry', 'catapult', 'healer'].forEach(function (t) {
+          const def = D.UNITS[t];
           const cost = Game.unitCost(state, city.owner, t);
-          html += '<button class="recruit-btn" data-action="enqueue" data-type="' + t + '"' + (q.length >= 5 ? ' disabled' : '') + '>' +
-            UI.unitIconHtml(t, city.owner) + '<span>' + Game.unitName(state, city.owner, t) + '</span><span class="rc">' + cost + '</span></button>';
+          const name = Game.unitName(state, city.owner, t);
+          const maxHp = Game.unitMaxHp(state, city.owner, t);
+          const str = Game.unitStr(state, city.owner, t);
+          const traits = [];
+          if (def.ranged) traits.push('дальн. ' + def.ranged);
+          if (def.siege) traits.push('осада');
+          if (def.heal) traits.push('лечение +' + def.heal);
+          traits.push('сод. ' + (def.upkeep || 0));
+          html += '<button class="recruit-btn recruit-btn-rich" data-action="enqueue" data-type="' + t + '"' + (q.length >= 5 ? ' disabled' : '') + '>' +
+            '<div class="recruit-top">' + UI.unitIconHtml(t, city.owner) + '<span class="recruit-name">' + U.escapeHtml(name) + '</span><span class="rc">' + cost + 'з</span></div>' +
+            '<div class="recruit-stats">HP ' + maxHp + ' · Атака ' + str + (traits.length ? ' · ' + U.escapeHtml(traits.join(' · ')) : '') + '</div>' +
+          '</button>';
         });
         html += '</div>';
         html += '<div class="army-actions" style="flex-wrap:wrap">';
@@ -539,8 +596,11 @@
     entries.forEach(function (e) {
       const f = e.faction != null ? Game.factionOf(state, e.faction) : null;
       const color = f ? f.color : '#a89878';
-      html += '<div class="log-entry ' + e.kind + '"><span class="lt">T' + e.turn + '</span>' +
-        '<span style="color:' + color + '">' + U.escapeHtml(e.text) + '</span></div>';
+      const cls = 'log-entry ' + e.kind + (e.attackedPlayer ? ' attack-player' : '');
+      const text = U.escapeHtml(e.text);
+      const body = e.attackedPlayer ? '<strong class="attack-player-text">' + text + '</strong>' : text;
+      html += '<div class="' + cls + '"><span class="lt">T' + e.turn + '</span>' +
+        '<span style="color:' + color + '">' + body + '</span></div>';
     });
     UI.el.log.innerHTML = html;
     UI.el.log.scrollTop = UI.el.log.scrollHeight;
@@ -548,8 +608,34 @@
 
   /* ---------------- Input ---------------- */
 
+  UI.onCanvasPanStart = function (e) {
+    if (e.button !== 0) return;
+    if (!UI.state || !Render.canvas) return;
+    UI._pan = { active: true, startX: e.clientX, startY: e.clientY, panX0: Render.panX, panY0: Render.panY, didPan: false };
+  };
+
+  UI.onCanvasPanMove = function (e) {
+    if (!UI._pan || !UI._pan.active) return;
+    const dx = e.clientX - UI._pan.startX;
+    const dy = e.clientY - UI._pan.startY;
+    if (Math.abs(dx) + Math.abs(dy) > 4) UI._pan.didPan = true;
+    if (!UI._pan.didPan) return;
+    Render.panX = UI._pan.panX0 + dx;
+    Render.panY = UI._pan.panY0 + dy;
+    if (Render.applyTransform) Render.applyTransform();
+  };
+
+  UI.onCanvasPanEnd = function () {
+    if (!UI._pan) return;
+    UI._lastDidPan = !!UI._pan.didPan;
+    UI._pan.active = false;
+    UI._pan = null;
+  };
+
   UI.onCanvasClick = function (e) {
     const state = UI.state;
+    // Ignore click after drag-pan
+    if (UI._lastDidPan) { UI._lastDidPan = false; return; }
     if (!state || UI.busy || state.phase === 'gameover') return;
     const t = Render.tileFromEvent(state, e);
     if (!t) return;
@@ -560,11 +646,32 @@
     if (UI.selected && UI.selected.kind === 'army' && UI.army) {
       const k = t.y * state.w + t.x;
       const cost = UI.reachable ? UI.reachable.get(k) : undefined;
+      // Own city opens production panel (garrison is selectable via button).
+      if (city && city.owner === state.playerFaction) {
+        UI.selectCity(city);
+        return;
+      }
       if (cost != null && cost > 0) {
         UI.doMove(t.x, t.y);
         return;
       }
+      const fullCost = UI.movesRes ? UI.movesRes.dist.get(k) : undefined;
+      if (fullCost != null && fullCost > UI.army.mp) {
+        const route = Game.partialRoute(state, UI.army, t.x, t.y, UI.movesRes);
+        if (route.ok && route.partial && (route.x !== UI.army.x || route.y !== UI.army.y)) {
+          UI.doMove(route.x, route.y, route);
+          return;
+        }
+        UI.toast(route.error || ('Не хватает очков движения: нужно ' + fullCost + ', есть ' + UI.army.mp + '.'));
+        Audio.play('error');
+        return;
+      }
       if (army === UI.army) { UI.deselect(); return; }
+      if (fullCost == null && UI.movesRes) {
+        UI.toast('Клетка недостижима.');
+        Audio.play('error');
+        return;
+      }
     }
 
     if (!Game.isExplored(state, t.x, t.y)) {
@@ -575,12 +682,12 @@
       return;
     }
 
-    if (army && army.faction === state.playerFaction && state.currentFaction === state.playerFaction) {
-      UI.selectArmy(army);
-      return;
-    }
     if (city && city.owner === state.playerFaction) {
       UI.selectCity(city);
+      return;
+    }
+    if (army && army.faction === state.playerFaction && state.currentFaction === state.playerFaction) {
+      UI.selectArmy(army);
       return;
     }
     if (army || city) {
@@ -607,8 +714,13 @@
       const k = t.y * state.w + t.x;
       const cost = UI.reachable.get(k);
       if (cost != null && cost > 0) {
-        if (Game.isHostile(state, UI.army, t.x, t.y)) text += '\nАтака (стоимость ' + cost + ')';
-        else text += '\nПереход: ' + cost + ' из ' + UI.army.mp;
+        if (Game.isHostile(state, UI.army, t.x, t.y)) text += '\nАтака: ' + cost + ' ОД (есть ' + UI.army.mp + ')';
+        else text += '\nПереход: ' + cost + ' ОД (есть ' + UI.army.mp + ')';
+      } else if (UI.movesRes && UI.movesRes.dist.has(k)) {
+        const full = UI.movesRes.dist.get(k);
+        if (full > UI.army.mp) text += '\nНе хватает ОД: нужно ' + full + ', есть ' + UI.army.mp;
+      } else {
+        text += '\nКлетка недостижима';
       }
     }
     const tip = UI.el.tooltip;
@@ -621,6 +733,14 @@
     if (top + r.height > window.innerHeight - 8) top = e.clientY - r.height - pad;
     tip.style.left = left + 'px';
     tip.style.top = top + 'px';
+
+    // Hover: switch panel to hovered area when not moving an army
+    if (!UI._pan || !UI._pan.didPan) {
+      if (!UI.selected || UI.selected.kind === 'inspect') {
+        UI.selected = { kind: 'inspect', x: t.x, y: t.y };
+        UI.renderContext();
+      }
+    }
   };
 
   UI.selectArmy = function (army) {
@@ -628,6 +748,17 @@
     UI.army = army;
     UI.movesRes = Game.computeMoves(UI.state, army);
     UI.reachable = UI.filterReachable(UI.movesRes.dist, army.mp);
+    // Center camera on selected army
+    if (UI.state && Render && Render.canvas) {
+      const TILE = Render.TILE;
+      const scale = Render.fitScale() * Render.zoom;
+      const cx = army.x * TILE + TILE / 2;
+      const cy = army.y * TILE + TILE / 2;
+      const d = Render.displaySize();
+      Render.panX = d.w / 2 - cx * scale;
+      Render.panY = d.h / 2 - cy * scale;
+      if (Render.applyTransform) Render.applyTransform();
+    }
     Audio.play('click');
     UI.refresh();
   };
@@ -645,6 +776,17 @@
     UI.army = null;
     UI.reachable = null;
     UI.movesRes = null;
+    // Center camera on selected city
+    if (UI.state && Render && Render.canvas) {
+      const TILE = Render.TILE;
+      const scale = Render.fitScale() * Render.zoom;
+      const cx = city.x * TILE + TILE / 2;
+      const cy = city.y * TILE + TILE / 2;
+      const d = Render.displaySize();
+      Render.panX = d.w / 2 - cx * scale;
+      Render.panY = d.h / 2 - cy * scale;
+      if (Render.applyTransform) Render.applyTransform();
+    }
     Audio.play('click');
     UI.refresh();
   };
@@ -672,26 +814,47 @@
     UI.selectArmy(next);
   };
 
-  UI.doMove = function (x, y) {
+  UI.doMove = function (x, y, moveHint) {
     const state = UI.state;
     const army = UI.army;
     if (!army) return;
     const from = { x: army.x, y: army.y };
+    const beforeJson = Game.serialize(state);
     const res = Game.moveArmy(state, army, x, y);
     if (!res.ok) {
       UI.toast(res.error);
       Audio.play('error');
       return;
     }
+    if (Game.isUndoableMove && Game.isUndoableMove(res) && state.armies.indexOf(army) >= 0) {
+      UI.undo = { json: beforeJson, armyId: army.id };
+    } else {
+      UI.undo = null;
+    }
     UI.startGhost(army, from, res.path);
     Audio.play('move');
-    if (res.reward) UI.toast(res.reward.text);
-    if (res.captured) Audio.play('capture');
+    const messages = [];
+    if (moveHint && moveHint.partial) {
+      messages.push('Не хватает ОД до выбранной клетки. Отряд дошёл до ' + x + ',' + y + '; маршрут не сохранён.');
+    }
+    if (res.reward) messages.push(res.reward.text);
+    if (res.captured) messages.push('Город ' + res.captured.name + ' захвачен.');
+    if (messages.length) UI.toast(messages.join(' '));
     if (res.battle) {
       Audio.play('battle');
-      const delay = Math.min(700, 90 * res.path.length + 120);
+      const delay = Math.min(700, 90 * (res.path ? res.path.length : 1) + 120);
       setTimeout(function () {
-        if (WL.BattleUI) WL.BattleUI.show(res.battle, UI.onBattleClosed);
+        if (WL.BattleUI) {
+          WL.BattleUI.show(res.battle, function () {
+            if (state.phase === 'gameover') UI.checkGameOver();
+            UI.refresh();
+            UI.autosave();
+          });
+        } else {
+          if (state.phase === 'gameover') UI.checkGameOver();
+          UI.refresh();
+          UI.autosave();
+        }
       }, delay);
     }
     if (state.armies.indexOf(army) >= 0 && army.mp > 0) {
@@ -707,99 +870,73 @@
     }
     UI.refresh();
     UI.autosave();
-    if (!res.battle && state.phase === 'gameover') UI.checkGameOver();
+    if (state.phase === 'gameover') UI.checkGameOver();
   };
 
-  UI.startGhost = function (army, from, path) {
-    let type = 'hero';
-    let best = -1;
-    army.units.forEach(function (u) {
-      const val = D.UNITS[u.type].str * u.hp;
-      if (val > best) { best = val; type = u.type; }
-    });
-    const full = [{ x: from.x, y: from.y }].concat(path);
+  UI.undoMove = function () {
+    const state = UI.state;
+    if (!state || !UI.undo || UI.busy) return;
+    if (state.currentFaction !== state.playerFaction || state.phase !== 'playing') { UI.undo = null; return; }
+    const armyId = UI.undo.armyId;
+    let restored = null;
+    try { restored = Game.deserialize(UI.undo.json); } catch (e) { UI.undo = null; UI.toast('Не удалось отменить ход.'); return; }
+    UI.state = restored;
+    UI.undo = null;
+    const army = Game.armyById(restored, armyId);
+    if (army && restored.armies.indexOf(army) >= 0) {
+      UI.selected = { kind: 'army', id: army.id };
+      UI.army = army;
+      UI.movesRes = Game.computeMoves(restored, army);
+      UI.reachable = UI.filterReachable(UI.movesRes.dist, army.mp);
+    } else {
+      UI.selected = null; UI.army = null; UI.movesRes = null; UI.reachable = null;
+    }
+    UI.refresh();
+    UI.autosave();
+    UI.toast('Ход отменён.');
+  };
+
+  UI.startGhost = function (army, from, path, opts) {
+    if (!army || !path || path.length < 2) return;
     const f = Game.factionOf(UI.state, army.faction);
+    const unit = army.units && army.units.length ? army.units[0].type : 'militia';
     UI.ghost = {
       active: true,
       armyId: army.id,
-      path: full,
-      started: performance.now(),
-      duration: Math.min(1100, 90 * full.length + 90),
+      type: unit,
       color: f.color,
-      type: type
+      path: path.slice(),
+      started: performance.now(),
+      duration: Math.min(700, 90 * path.length + 120),
+      onDone: opts && opts.onDone
     };
   };
 
-  UI.onBattleClosed = function () {
-    UI.refresh();
-    UI.autosave();
-    if (UI.state && UI.state.phase === 'gameover') UI.checkGameOver();
-  };
-
-  UI.getView = function () {
-    let path = null;
-    if (UI.army && UI.movesRes && UI.hover) {
-      const k = UI.hover.y * UI.state.w + UI.hover.x;
-      const cost = UI.reachable ? UI.reachable.get(k) : undefined;
-      if (cost != null && cost > 0) path = Game.pathTo(UI.movesRes, UI.hover.x, UI.hover.y);
-    }
-    return {
-      frame: performance.now(),
-      selected: UI.selected,
-      hover: UI.hover,
-      reachable: UI.reachable,
-      army: UI.army,
-      path: path,
-      ghost: UI.ghost
+  // Animate another faction's move when it happens in the player's field of view
+  UI.startAIGhost = function (state, r, fid) {
+    if (!r || !r.moved || !r.path || r.path.length < 2 || r.armyId == null) return;
+    const from = r.from || r.path[0];
+    const to = r.to || r.path[r.path.length - 1];
+    // only show if the move is visible to the player
+    const visible = r.fromVisible ||
+      (from && Game.isVisible(state, from.x, from.y)) ||
+      (to && Game.isVisible(state, to.x, to.y)) ||
+      r.path.some(function (p) { return Game.isVisible(state, p.x, p.y); });
+    if (!visible) return;
+    const a = Game.armyById(state, r.armyId);
+    const f = Game.factionOf(state, fid);
+    const type = a && a.units.length ? a.units[0].type : 'militia';
+    const duration = Math.min(700, 90 * r.path.length + 120);
+    UI.ghost = {
+      active: true,
+      armyId: r.armyId,
+      type: type,
+      color: f.color,
+      path: r.path.slice(),
+      started: performance.now(),
+      duration: duration
     };
-  };
-
-  /* ---------------- Context actions ---------------- */
-
-  UI.onContextClick = function (e) {
-    const btn = e.target.closest('[data-action]');
-    if (!btn) return;
-    const action = btn.getAttribute('data-action');
-    const state = UI.state;
-    if (!state) return;
-    Audio.play('click');
-
-    if (action === 'next-army') { UI.nextArmy(); return; }
-    if (action === 'deselect') { UI.deselect(); return; }
-
-    if (action === 'select-garrison' && UI.selected && UI.selected.kind === 'city') {
-      const city = state.cities.filter(function (c) { return c.id === UI.selected.id; })[0];
-      const army = city ? Game.armyAt(state, city.x, city.y) : null;
-      if (army) UI.selectArmy(army);
-      return;
-    }
-
-    if (UI.selected && UI.selected.kind === 'city') {
-      const city = state.cities.filter(function (c) { return c.id === UI.selected.id; })[0];
-      if (!city || city.owner !== state.playerFaction) return;
-      if (action === 'enqueue') {
-        const res = Game.enqueue(state, city, btn.getAttribute('data-type'));
-        if (!res.ok) { UI.toast(res.error); Audio.play('error'); }
-        UI.refresh();
-        UI.autosave();
-      } else if (action === 'dequeue') {
-        Game.dequeue(state, city, parseInt(btn.getAttribute('data-index'), 10));
-        UI.refresh();
-        UI.autosave();
-      } else if (action === 'recruit-hero') {
-        const res = Game.recruitHero(state, city);
-        if (!res.ok) { UI.toast(res.error); Audio.play('error'); }
-        else { UI.toast('Герой ' + res.hero.name + ' присоединился.'); Audio.play('coin'); }
-        UI.refresh();
-        UI.autosave();
-      } else if (action === 'rush') {
-        const res = Game.rush(state, city);
-        if (!res.ok) { UI.toast(res.error); Audio.play('error'); }
-        else { Audio.play('coin'); UI.toast('Производство ускорено.'); }
-        UI.refresh();
-        UI.autosave();
-      }
-    }
+    return duration;
   };
 
   /* ---------------- Turn flow ---------------- */
@@ -843,12 +980,14 @@
           const r = WL.AI.step(state, fid);
           if (r.done) break;
           steps++;
+          // animate other armies moving in player's field of view
+          const ghostDuration = UI.startAIGhost(state, r, fid);
           if (r.battle && (r.battle.atkFaction === state.playerFaction || r.battle.defFaction === state.playerFaction)) {
             UI.toast(r.battle.outcome + '. ' + r.battle.summary, 3200);
             Audio.play('battle');
           }
           UI.refresh();
-          await sleep(UI.fastAI ? 35 : 140);
+          await sleep(UI.fastAI ? 35 : (ghostDuration ? Math.max(140, ghostDuration) : 140));
         }
         if (state.winner) break;
         const next = Game.advanceFaction(state);
@@ -907,6 +1046,79 @@
     } catch (e) {
       UI.toast('Не удалось загрузить сохранение.');
     }
+  };
+
+  UI.onContextClick = function (e) {
+    const btn = e.target.closest('[data-action]');
+    if (!btn) return;
+    e.preventDefault();
+    Audio.play('click');
+    const action = btn.getAttribute('data-action');
+    const state = UI.state;
+    if (!state || !UI.selected) return;
+    const city = state.cities.filter(function (c) { return c.id === UI.selected.id; })[0];
+    if (action === 'next-army') { UI.nextArmy(); return; }
+    if (action === 'deselect') { UI.deselect(); return; }
+    if (action === 'undo-move') { UI.undoMove(); return; }
+    if (action === 'select-garrison' && UI.selected && UI.selected.kind === 'city') {
+      const army = city ? Game.armyAt(state, city.x, city.y) : null;
+      if (army) UI.selectArmy(army);
+      return;
+    }
+    if (UI.selected && UI.selected.kind === 'city') {
+      if (action === 'enqueue') {
+        const t = btn.getAttribute('data-type');
+        const res = Game.enqueue(state, city, t);
+        if (!res.ok) { UI.toast(res.error); Audio.play('error'); }
+        UI.refresh();
+        UI.autosave();
+      } else if (action === 'dequeue') {
+        const idx = parseInt(btn.getAttribute('data-index'), 10);
+        Game.dequeue(state, city, idx);
+        UI.refresh();
+        UI.autosave();
+      } else if (action === 'recruit-hero') {
+        const res = Game.recruitHero(state, city);
+        if (!res.ok) { UI.toast(res.error); Audio.play('error'); }
+        else { UI.toast('Герой ' + res.hero.name + ' присоединился.'); Audio.play('coin'); }
+        UI.refresh();
+        UI.autosave();
+      } else if (action === 'rush') {
+        const res = Game.rush(state, city);
+        if (!res.ok) { UI.toast(res.error); Audio.play('error'); }
+        else { Audio.play('coin'); UI.toast('Производство ускорено.'); }
+        UI.refresh();
+        UI.autosave();
+      }
+    }
+  };
+
+  UI.getView = function () {
+    const view = {
+      selected: UI.selected,
+      hover: UI.hover,
+      reachable: UI.reachable,
+      army: UI.army,
+      movesRes: UI.movesRes,
+      path: null,
+      ghost: UI.ghost,
+      frame: performance.now()
+    };
+    if (UI.selected && UI.selected.kind === 'army' && UI.army && UI.hover && UI.movesRes) {
+      const k = UI.hover.y * UI.state.w + UI.hover.x;
+      const cost = UI.reachable ? UI.reachable.get(k) : null;
+      if (cost != null && cost > 0) {
+        view.path = Game.pathTo(UI.movesRes, UI.hover.x, UI.hover.y);
+      } else {
+        // show partial path preview
+        const full = UI.movesRes.dist.get(k);
+        if (full != null && full > UI.army.mp) {
+          const route = Game.partialRoute(UI.state, UI.army, UI.hover.x, UI.hover.y, UI.movesRes);
+          if (route && route.ok && route.path) view.path = route.path;
+        }
+      }
+    }
+    return view;
   };
 
   UI.startLoop = function () {

@@ -173,8 +173,11 @@
     const place = isCity ? ('у стен ' + city.name) : 'в открытом поле';
     const outcome = atkFaction.name + (winner === 'atk' ? ' побеждает' : ' разбита');
     const summary = 'Потери: ' + atkLosses + ' / ' + defLosses + '.';
+    // "attackedPlayer": your army or city is attacked (not you attacking)
+    const attackedPlayer = defFaction.id === state.playerFaction;
     Game.log(state, 'Битва ' + place + ': ' + atkFaction.name + ' против ' + defFaction.name + '. ' + outcome + '. ' + summary,
       'battle', winner === 'atk' ? atk.faction : def.faction);
+    if (state.log.length) state.log[state.log.length - 1].attackedPlayer = attackedPlayer;
 
     return {
       place: isCity ? city.name : 'Открытое поле',

@@ -24,6 +24,18 @@
     ctx.fill();
   }
 
+  function terrainFrame(ctx, type) {
+    const water = type === 4;
+    ctx.fillStyle = water ? 'rgba(150,210,220,0.08)' : 'rgba(230,220,170,0.08)';
+    ctx.fillRect(0, 0, 32, 1);
+    ctx.fillRect(0, 0, 1, 32);
+    ctx.fillStyle = water ? 'rgba(4,17,25,0.28)' : 'rgba(12,18,8,0.20)';
+    ctx.fillRect(0, 31, 32, 1);
+    ctx.fillRect(31, 0, 1, 32);
+    ctx.fillStyle = 'rgba(255,255,255,0.025)';
+    ctx.fillRect(2, 2, 28, 1);
+  }
+
   function tree(ctx, x, y, h) {
     shadow(ctx, x + 2, y + 2, 7, 2.5, 0.22);
     px(ctx, x - 1, y - 2, 3, 6, '#4a3520');
@@ -40,17 +52,18 @@
   }
 
   function drawGrass(ctx, v) {
-    px(ctx, 0, 0, 32, 32, '#4a7438');
+    px(ctx, 0, 0, 32, 32, '#4c7839');
     const r = rngFrom(v * 17 + 3);
-    const shades = ['#416a31', '#527e3d', '#456f35', '#3d652e'];
-    for (let i = 0; i < 16; i++) {
+    const shades = ['#416a31', '#527e3d', '#456f35', '#3d652e', '#608849'];
+    for (let i = 0; i < 24; i++) {
       const x = Math.floor(r() * 30), y = Math.floor(r() * 30);
       px(ctx, x, y, 1 + Math.floor(r() * 3), 1, shades[Math.floor(r() * shades.length)]);
     }
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 7; i++) {
       const x = 2 + Math.floor(r() * 27), y = 4 + Math.floor(r() * 24);
       px(ctx, x, y, 1, 2, '#5c8c46');
       px(ctx, x + 1, y + 1, 1, 1, '#6aa855');
+      if (i % 2 === 0) px(ctx, x - 1, y + 1, 1, 1, '#527d3d');
     }
     if (v % 3 === 0) {
       const x = 4 + Math.floor(r() * 22), y = 5 + Math.floor(r() * 20);
@@ -61,13 +74,15 @@
 
   function drawForest(ctx, v) {
     drawGrass(ctx, v + 5);
-    const r = rngFrom(v * 31 + 11);
-    const pts = [[7, 12], [20, 10], [12, 23], [25, 22], [2, 26]];
+    const r = rngFrom((v ^ (v >>> 16)) * 31 + 11);
+    const pts = [[6, 12], [17, 10], [26, 13], [10, 23], [22, 23], [2, 27]];
     for (let i = 0; i < pts.length; i++) {
       const p = pts[i];
-      if (i === 4 || r() > 0.35) tree(ctx, p[0] + Math.floor(r() * 3), p[1] + Math.floor(r() * 2), 16);
+      if (r() > (i === 5 ? 0.58 : 0.28)) {
+        tree(ctx, p[0] + Math.floor(r() * 3) - 1, p[1] + Math.floor(r() * 2) - 1, 16);
+      }
     }
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 5; i++) {
       const x = 3 + Math.floor(r() * 26), y = 6 + Math.floor(r() * 23);
       px(ctx, x, y, 5, 2, '#3a6631');
       px(ctx, x + 1, y - 1, 3, 1, '#477a3a');
@@ -77,10 +92,10 @@
 
   function drawHills(ctx, v) {
     drawGrass(ctx, v + 9);
-    const r = rngFrom(v * 13 + 7);
+    const r = rngFrom((v ^ (v >>> 15)) * 13 + 7);
     const cx = 16 + Math.floor(r() * 3) - 1;
     for (let i = 0; i < 13; i++) {
-      const w = Math.round(8 + i * 1.7);
+      const w = Math.round(8 + i * 1.7 + (r() - 0.5) * 2);
       const x = Math.round(cx - w / 2);
       const y = 15 + i;
       const c = i < 2 ? '#94a052' : i < 5 ? '#84904a' : i < 9 ? '#6f7c3c' : '#5d6b34';
@@ -128,30 +143,35 @@
   }
 
   function drawWater(ctx, v, frame) {
-    px(ctx, 0, 0, 32, 32, '#1d4459');
-    px(ctx, 0, 0, 32, 10, '#204a60');
-    const off = Math.floor((frame || 0) / 240 + v * 3) % 8;
-    const r = rngFrom(v * 7 + 2);
-    for (let i = 0; i < 4; i++) {
-      const y = 5 + i * 7;
-      const x = (off + i * 5 + Math.floor(r() * 4)) % 24;
-      px(ctx, x, y, 9, 1, '#2f6a86');
-      px(ctx, x + 3, y + 1, 5, 1, '#2a5d77');
-      px(ctx, x + 16, y + 2, 6, 1, '#27566e');
+    px(ctx, 0, 0, 32, 32, '#1b465d');
+    px(ctx, 0, 0, 32, 8, '#22536a');
+    px(ctx, 0, 25, 32, 7, '#173b50');
+    const phase = Math.floor((frame || 0) / 260 + (v & 15)) % 16;
+    const r = rngFrom((v ^ (v >>> 16)) * 7 + 2);
+    for (let i = 0; i < 5; i++) {
+      const y = 4 + i * 6;
+      const x = (phase + i * 7 + Math.floor(r() * 8)) % 28;
+      const len = 4 + Math.floor(r() * 6);
+      px(ctx, x, y, len, 1, '#4387a1');
+      px(ctx, x + 1, y + 1, Math.max(2, len - 2), 1, '#2c6882');
+      if (i % 2 === 0) px(ctx, (x + 17) % 30, y + 3, 4, 1, '#2a5c75');
     }
-    px(ctx, (off * 3) % 28, 13, 2, 1, '#5a9ab5');
-    px(ctx, (off * 3 + 15) % 28, 26, 2, 1, '#4a8aa5');
+    px(ctx, (phase * 2) % 29, 13, 2, 1, '#75b0c2');
+    px(ctx, (phase * 3 + 15) % 29, 26, 2, 1, '#5599b1');
   }
 
   function drawSand(ctx, v) {
-    px(ctx, 0, 0, 32, 32, '#9d8657');
-    const r = rngFrom(v * 11 + 4);
-    for (let i = 0; i < 18; i++) {
+    px(ctx, 0, 0, 32, 32, '#a78d5a');
+    px(ctx, 0, 0, 32, 7, '#ad9562');
+    const r = rngFrom((v ^ (v >>> 14)) * 11 + 4);
+    for (let i = 0; i < 24; i++) {
       const x = Math.floor(r() * 31), y = Math.floor(r() * 31);
-      px(ctx, x, y, 1, 1, r() > 0.5 ? '#b09a68' : '#8a7448');
+      px(ctx, x, y, 1, 1, r() > 0.5 ? '#c0a76e' : '#8a7448');
     }
-    px(ctx, 3, 7, 6, 1, '#b09a68');
-    px(ctx, 20, 22, 7, 1, '#8a7448');
+    px(ctx, 3, 8, 8, 1, '#c2a86e');
+    px(ctx, 4, 9, 7, 1, '#b79b61');
+    px(ctx, 19, 21, 9, 1, '#8a7448');
+    px(ctx, 20, 22, 8, 1, '#947a4c');
   }
 
   const Art = WL.Art = {
@@ -165,6 +185,7 @@
       else if (type === 3) drawMountain(ctx, variant);
       else if (type === 4) drawWater(ctx, variant, frame);
       else drawSand(ctx, variant);
+      terrainFrame(ctx, type);
     },
 
     drawRoad: function (ctx, mask) {
@@ -179,13 +200,18 @@
       if (mask & 64) segs.push([16, 16, 0, 32]);
       if (mask & 128) segs.push([16, 16, 0, 0]);
       ctx.lineCap = 'butt';
-      ctx.strokeStyle = '#6e5434';
-      ctx.lineWidth = 8;
+      ctx.strokeStyle = '#4c3a25';
+      ctx.lineWidth = 10;
       segs.forEach(function (s) {
         ctx.beginPath(); ctx.moveTo(s[0], s[1]); ctx.lineTo(s[2], s[3]); ctx.stroke();
       });
-      ctx.strokeStyle = '#9a7b50';
-      ctx.lineWidth = 4;
+      ctx.strokeStyle = '#80613d';
+      ctx.lineWidth = 6;
+      segs.forEach(function (s) {
+        ctx.beginPath(); ctx.moveTo(s[0], s[1]); ctx.lineTo(s[2], s[3]); ctx.stroke();
+      });
+      ctx.strokeStyle = '#b0915d';
+      ctx.lineWidth = 2;
       segs.forEach(function (s) {
         ctx.beginPath(); ctx.moveTo(s[0], s[1]); ctx.lineTo(s[2], s[3]); ctx.stroke();
       });
